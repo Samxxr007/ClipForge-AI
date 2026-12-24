@@ -36,5 +36,23 @@ class DiscoveryTests(unittest.TestCase):
         item=discovery.candidate(page(),"Cinema secrets")
         with patch("discovery.gemini",side_effect=[{"title":"A valid short heading","commentary":" ".join(["word"]*30)},{"approved":False}]):
             self.assertFalse(discovery.draft(item,{})[2])
+    def test_draft_retries_length_once_and_screens(self):
+        item=discovery.candidate(page(),"Cinema secrets")
+        valid={"title":"A valid short heading","commentary":" ".join(["word"]*40)}
+        with patch("discovery.gemini",side_effect=[{"title":"Short","commentary":"Too short"},valid,{"approved":True}]) as model:
+            self.assertEqual(discovery.draft(item,{}),(valid["title"],valid["commentary"],True))
+            self.assertEqual(model.call_count,3)
+    def test_invalid_draft_still_rejected(self):
+        item=discovery.candidate(page(),"Cinema secrets")
+        with patch("discovery.gemini",return_value={"title":"Short","commentary":"Too short"}) as model:
+            with self.assertRaisesRegex(ValueError,"after 2 attempts"):
+                discovery.draft(item,{})
+            self.assertEqual(model.call_count,2)
+    def test_insufficient_source_not_retried(self):
+        item=discovery.candidate(page(),"Cinema secrets")
+        with patch("discovery.gemini",return_value={"reject":True}) as model:
+            with self.assertRaisesRegex(ValueError,"Source insufficient"):
+                discovery.draft(item,{})
+            self.assertEqual(model.call_count,1)
 
 if __name__=="__main__": unittest.main()
