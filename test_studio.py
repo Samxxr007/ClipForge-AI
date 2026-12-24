@@ -62,20 +62,12 @@ class StudioTests(unittest.TestCase):
         with app.db() as c:
             self.assertEqual(dict(c.execute("SELECT asset_id,status FROM discovered_assets")),{"first":"failed","second":"prepared"})
             self.assertEqual(c.execute("SELECT count(*) FROM issues").fetchone()[0],0)
-    def test_no_eligible_archive_seeds_and_renders_original(self):
+    def test_no_eligible_archive_skips_placeholder_production(self):
         with patch.dict(os.environ,{"GEMINI_API_KEY":"mock"}),patch.object(app.discovery,"commons_search",return_value=[]):
             app.auto_source(app.DEFAULT|{"auto_discovery":True})
         with app.db() as c:
-            row=c.execute("SELECT * FROM jobs").fetchone()
-            self.assertIsNotNone(row)
-            self.assertFalse(json.loads(row["meta"])["auto_approve"])
-        self.assertTrue(app.produce(app.DEFAULT|{"auto_approve":True,"transcribe":False}))
-        with app.db() as c:
-            row=c.execute("SELECT * FROM jobs").fetchone()
-            self.assertEqual(row["status"],"review",row["error"])
-            self.assertFalse(json.loads(row["quality"])["audio"])
-        manifest=app.INBOX/"original-panel-gutter.json"
-        self.assertTrue(manifest.exists())
-        self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["discovery_origin"],"original_starter")
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs").fetchone()[0],0)
+            self.assertIn("Skipping production", c.execute("SELECT message FROM issues WHERE path='[discovery]'").fetchone()[0])
+        self.assertFalse(any(app.INBOX.iterdir()))
 
 if __name__=="__main__": unittest.main()
