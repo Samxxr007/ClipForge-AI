@@ -54,5 +54,15 @@ class DiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Source insufficient"):
                 discovery.draft(item,{})
             self.assertEqual(model.call_count,1)
+    def test_budget_shared_across_candidates(self):
+        item=discovery.candidate(page(),"Cinema secrets")
+        budget=[3]
+        valid={"title":"A valid short heading","commentary":" ".join(["word"]*40)}
+        with patch("discovery.gemini",side_effect=[{"reject":True},valid,{"approved":True}]) as model:
+            with self.assertRaises(discovery.SourceRejected): discovery.draft(item,{},budget)
+            self.assertTrue(discovery.draft(item,{},budget)[2])
+            self.assertEqual(budget,[0]); self.assertEqual(model.call_count,3)
+    def test_rank_richer_metadata(self):
+        self.assertGreater(discovery.source_rank({"description":"Many documented details "*20,"date":"1924"}),discovery.source_rank({"description":"An archive image"}))
 
 if __name__=="__main__": unittest.main()
