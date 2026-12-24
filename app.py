@@ -16,6 +16,7 @@ from pydantic import BaseModel
 import engine
 import publisher
 import discovery
+import originals
 
 ROOT=Path(__file__).resolve().parent
 STATE=Path(os.getenv("CLIPFORGE_STATE",str(ROOT/"state"))).resolve()
@@ -192,7 +193,12 @@ def auto_source(cfg):
                 item=discovery.candidate(page,category)
                 if item and item["id"] not in used:
                     candidates.setdefault(item["id"],item)
-        if not candidates: raise RuntimeError("No new rights-matching media found; will try another topic")
+        if not candidates:
+            if originals.seed(INBOX,1):
+                discover()
+                with db() as c: c.execute("DELETE FROM issues WHERE path='[discovery]'")
+                return
+            raise RuntimeError("No new rights-matching media found and original starter library is exhausted; add authorized sources or wait for new discoveries")
         budget=[3]
         rejected=[]
         for chosen in sorted(candidates.values(),key=discovery.source_rank,reverse=True)[:2]:
@@ -212,7 +218,11 @@ def auto_source(cfg):
                 c.execute("DELETE FROM issues WHERE path='[discovery]'")
             discover()
             return
-        raise RuntimeError("Editorial checks rejected candidate(s); no acceptable draft within the request budget. Next discovery will try new sources. "+"; ".join(rejected))
+        if originals.seed(INBOX,1):
+            discover()
+            with db() as c: c.execute("DELETE FROM issues WHERE path='[discovery]'")
+            return
+        raise RuntimeError("Editorial checks rejected candidate(s) and original starter library is exhausted. Next discovery will try new sources. "+"; ".join(rejected))
     except Exception as e:
         with db() as c: c.execute("INSERT OR REPLACE INTO issues VALUES('[discovery]',?)",(str(e)[:500],))
 
