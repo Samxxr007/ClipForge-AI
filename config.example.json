@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "auto_approve": false,
+  "auto_publish": false,
+  "daily_target": 2,
+  "timezone": "Asia/Kolkata",
+  "publish_times": ["12:00", "19:00"],
+  "platforms": [],
+  "transcribe": true,
+  "youtube_privacy": "private",
+  "made_for_kids": false,
+  "instagram_user_id": "",
+  "instagram_graph_version": "v26.0"
+}

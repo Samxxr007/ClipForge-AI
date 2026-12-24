@@ -1,0 +1,16 @@
+{
+  "file": "your-authorized-video.mp4",
+  "title": "A useful lesson in building a business",
+  "category": "Business documentaries",
+  "creator": "Your name or licensor name",
+  "rights": "owned",
+  "rights_evidence": "Replace with real rights documentation or ownership reference",
+  "commercial_edit_distribution": true,
+  "source_url": "",
+  "commentary": "Replace with your own substantive analysis that helps viewers understand this source and adds a distinct editorial perspective.",
+  "keep_audio": false,
+  "audio_authorized": false,
+  "duration": 45,
+  "editorial_preapproved": false,
+  "auto_approve": false
+}
