@@ -8,8 +8,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
-CATEGORIES = ["Podcast and interview highlights", "Movie commentary", "AI and technology", "Business documentaries", "Motivational stories"]
-RIGHTS = {"owned", "licensed", "public_domain", "cc_by"}
+CATEGORIES = ["Podcast and interview highlights", "Movie commentary", "AI and technology", "Business documentaries", "Motivational stories", "Comic lore", "Movie podcasts and interviews", "Cinema secrets"]
+RIGHTS = {"owned", "licensed", "public_domain", "cc_by", "cc0"}
 EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 
 def digest(path):
@@ -151,4 +151,4 @@ def render(source, meta, output, transcribe=True):
     return {"duration":float(p["format"]["duration"]),"sha256":digest(output),"start":start,"captions":bool(clips),"audio":keep_audio}
 
 def description(m):
-    return f"{m['commentary']}\n\nSource: {m['creator']} {m.get('source_url','')}\nLicense: {m['rights']}\n#Shorts"
+    return f"{m['commentary']}\n\nSource: {m['creator']} {m.get('source_url','')}\nLicense: {m.get('license_name',m['rights'])} {m.get('license_url','')}\nEdits: vertical framing, original commentary and captions.\n#Shorts"

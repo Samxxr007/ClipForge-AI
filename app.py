@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import engine
 import publisher
+import discovery
 
 ROOT=Path(__file__).resolve().parent
 STATE=Path(os.getenv("CLIPFORGE_STATE",str(ROOT/"state"))).resolve()
@@ -22,7 +23,7 @@ INBOX=Path(os.getenv("CLIPFORGE_INBOX",str(ROOT/"inbox"))).resolve()
 OUT=STATE/"renders"
 for p in (STATE,INBOX,OUT): p.mkdir(parents=True,exist_ok=True)
 CONFIG=ROOT/"config.json"
-DEFAULT={"enabled":False,"auto_publish":False,"auto_approve":False,"daily_target":2,"timezone":"Asia/Kolkata","publish_times":["12:00","19:00"],"platforms":[],"transcribe":True,"youtube_privacy":"private"}
+DEFAULT={"enabled":False,"auto_publish":False,"auto_approve":False,"daily_target":2,"timezone":"Asia/Kolkata","publish_times":["12:00","19:00"],"platforms":[],"transcribe":True,"youtube_privacy":"private","auto_discovery":False,"auto_discovery_approve":False,"gemini_model":"gemini-3.5-flash-lite"}
 KEY=secrets.token_urlsafe(32)
 STOP=threading.Event()
 WAKE=threading.Event()
@@ -47,6 +48,8 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL, source TEXT NOT NULL, source_hash TEXT NOT NULL, meta TEXT NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL, rendered TEXT, quality TEXT, approved INTEGER DEFAULT 0, scheduled TEXT, error TEXT);
         CREATE TABLE IF NOT EXISTS receipts(job_id INTEGER NOT NULL, platform TEXT NOT NULL, status TEXT NOT NULL, remote_id TEXT, error TEXT, PRIMARY KEY(job_id,platform));
         CREATE TABLE IF NOT EXISTS issues(path TEXT PRIMARY KEY, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS discovery_runs(day TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_attempt TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS discovered_assets(asset_id TEXT PRIMARY KEY, source_url TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL);
         """)
         c.execute("UPDATE jobs SET status='queued', error='Interrupted render; will restart' WHERE status='rendering'")
         c.execute("UPDATE receipts SET status='uncertain', error='Interrupted publication; verify platform before retrying' WHERE status='publishing'")
@@ -101,7 +104,7 @@ def discover():
             except Exception as e:
                 c.execute("INSERT INTO issues VALUES(?,?) ON CONFLICT(path) DO UPDATE SET message=excluded.message",(manifest.name,str(e)[:500]))
         for r in c.execute("SELECT path FROM issues").fetchall():
-            if r[0] not in {p.name for p in manifests}: c.execute("DELETE FROM issues WHERE path=?",(r[0],))
+            if not r[0].startswith("[") and r[0] not in {p.name for p in manifests}: c.execute("DELETE FROM issues WHERE path=?",(r[0],))
 
 def produce(cfg):
     day=localnow(cfg).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(dt.timezone.utc).isoformat()
@@ -164,12 +167,53 @@ def publish_due(cfg):
         update(id,status="published")
     except Exception as e: update(id,status="attention",error=str(e)[:500])
 
+def auto_source(cfg):
+    if not cfg.get("auto_discovery"): return
+    day=localnow(cfg).date().isoformat()
+    daystart=localnow(cfg).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(dt.timezone.utc).isoformat()
+    with db() as c:
+        pending=c.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','rendering')").fetchone()[0]
+        completed=c.execute("SELECT count(*) FROM jobs WHERE rendered>=?",(daystart,)).fetchone()[0]
+        if pending+completed>=cfg["daily_target"]: return
+        c.execute("INSERT OR IGNORE INTO discovery_runs(day) VALUES(?)",(day,))
+        entry=c.execute("SELECT * FROM discovery_runs WHERE day=?",(day,)).fetchone()
+        if entry["attempts"]>=4 or entry["next_attempt"]>stamp(): return
+        c.execute("UPDATE discovery_runs SET attempts=attempts+1,next_attempt=? WHERE day=?",((now()+dt.timedelta(minutes=20)).isoformat(),day))
+        used={r[0] for r in c.execute("SELECT asset_id FROM discovered_assets")}
+    try:
+        if not os.environ.get("GEMINI_API_KEY"): raise RuntimeError("Gemini API key missing. Set GEMINI_API_KEY and restart.")
+        offset=(localnow(cfg).date().toordinal()*2+entry["attempts"])%len(discovery.TOPICS)
+        # Try up to two queries, prefer first eligible unseen source; cap model calls at two per attempt.
+        chosen=None
+        for i in range(2):
+            category,query=discovery.TOPICS[(offset+i)%len(discovery.TOPICS)]
+            for page in discovery.commons_search(query):
+                item=discovery.candidate(page,category)
+                if item and item["id"] not in used:
+                    chosen=item; break
+            if chosen: break
+        if not chosen: raise RuntimeError("No new rights-matching media found; will try another topic")
+        with db() as c:
+            c.execute("INSERT INTO discovered_assets VALUES(?,?,?,?)",(chosen["id"],chosen["source_url"],"preparing",stamp()))
+        try:
+            discovery.prepare(chosen,cfg,INBOX)
+        except Exception:
+            with db() as c: c.execute("UPDATE discovered_assets SET status='failed' WHERE asset_id=?",(chosen["id"],))
+            raise
+        with db() as c:
+            c.execute("UPDATE discovered_assets SET status='prepared' WHERE asset_id=?",(chosen["id"],))
+            c.execute("DELETE FROM issues WHERE path='[discovery]'")
+        discover()
+    except Exception as e:
+        with db() as c: c.execute("INSERT OR REPLACE INTO issues VALUES('[discovery]',?)",(str(e)[:500],))
+
 def cycle():
     with LOCK:
         cfg=config()
         discover()
         if not cfg["enabled"]: return
         enqueue_approved(cfg); publish_due(cfg)
+        auto_source(cfg)
         for _ in range(cfg["daily_target"]):
             if STOP.is_set() or not config()["enabled"] or not produce(config()): break
         enqueue_approved(config())
@@ -214,7 +258,8 @@ def state():
         jobs=[dict(r) for r in c.execute("SELECT id,title,category,status,created,rendered,quality,approved,scheduled,error FROM jobs ORDER BY id DESC")]
         receipts=[dict(r) for r in c.execute("SELECT * FROM receipts")]
         issues=[dict(r) for r in c.execute("SELECT * FROM issues")]
-    return {"key":KEY,"config":{k:cfg[k] for k in DEFAULT if k in cfg},"config_error":cfg.get("configuration_error"),"jobs":jobs,"receipts":receipts,"issues":issues,"checks":{"ffmpeg":bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),"youtube":publisher.TOKEN.exists(),"instagram":bool(os.environ.get("INSTAGRAM_ACCESS_TOKEN") and cfg.get("instagram_user_id"))},"inbox":str(INBOX)}
+        discovered=[dict(r) for r in c.execute("SELECT * FROM discovered_assets ORDER BY created DESC LIMIT 20")]
+    return {"key":KEY,"config":{k:cfg[k] for k in DEFAULT if k in cfg},"config_error":cfg.get("configuration_error"),"jobs":jobs,"receipts":receipts,"issues":issues,"discovered":discovered,"checks":{"gemini":bool(os.environ.get("GEMINI_API_KEY")),"ffmpeg":bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),"youtube":publisher.TOKEN.exists(),"instagram":bool(os.environ.get("INSTAGRAM_ACCESS_TOKEN") and cfg.get("instagram_user_id"))},"inbox":str(INBOX)}
 
 @app.get("/api/video/{id}")
 def video(id:int):
@@ -227,6 +272,8 @@ class Settings(BaseModel):
     auto_approve:bool
     auto_publish:bool
     platforms:list[str]
+    auto_discovery:bool=False
+    auto_discovery_approve:bool=False
 
 @app.post("/api/settings")
 def settings(s:Settings):
