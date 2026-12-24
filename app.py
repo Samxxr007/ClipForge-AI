@@ -183,27 +183,36 @@ def auto_source(cfg):
     try:
         if not os.environ.get("GEMINI_API_KEY"): raise RuntimeError("Gemini API key missing. Set GEMINI_API_KEY and restart.")
         offset=(localnow(cfg).date().toordinal()*2+entry["attempts"])%len(discovery.TOPICS)
-        # Try up to two queries, prefer first eligible unseen source; cap model calls at two per attempt.
-        chosen=None
+        # Rank eligible candidates and try a different asset after editorial rejection.
+        # Keep the same three-request budget across both candidates.
+        candidates={}
         for i in range(2):
             category,query=discovery.TOPICS[(offset+i)%len(discovery.TOPICS)]
             for page in discovery.commons_search(query):
                 item=discovery.candidate(page,category)
                 if item and item["id"] not in used:
-                    chosen=item; break
-            if chosen: break
-        if not chosen: raise RuntimeError("No new rights-matching media found; will try another topic")
-        with db() as c:
-            c.execute("INSERT INTO discovered_assets VALUES(?,?,?,?)",(chosen["id"],chosen["source_url"],"preparing",stamp()))
-        try:
-            discovery.prepare(chosen,cfg,INBOX)
-        except Exception:
-            with db() as c: c.execute("UPDATE discovered_assets SET status='failed' WHERE asset_id=?",(chosen["id"],))
-            raise
-        with db() as c:
-            c.execute("UPDATE discovered_assets SET status='prepared' WHERE asset_id=?",(chosen["id"],))
-            c.execute("DELETE FROM issues WHERE path='[discovery]'")
-        discover()
+                    candidates.setdefault(item["id"],item)
+        if not candidates: raise RuntimeError("No new rights-matching media found; will try another topic")
+        budget=[3]
+        rejected=[]
+        for chosen in sorted(candidates.values(),key=discovery.source_rank,reverse=True)[:2]:
+            if budget[0]<2: break
+            with db() as c:
+                c.execute("INSERT INTO discovered_assets VALUES(?,?,?,?)",(chosen["id"],chosen["source_url"],"preparing",stamp()))
+            try:
+                discovery.prepare(chosen,cfg,INBOX,budget)
+            except discovery.SourceRejected as e:
+                with db() as c: c.execute("UPDATE discovered_assets SET status='failed' WHERE asset_id=?",(chosen["id"],))
+                rejected.append(str(e)); continue
+            except Exception:
+                with db() as c: c.execute("UPDATE discovered_assets SET status='failed' WHERE asset_id=?",(chosen["id"],))
+                raise
+            with db() as c:
+                c.execute("UPDATE discovered_assets SET status='prepared' WHERE asset_id=?",(chosen["id"],))
+                c.execute("DELETE FROM issues WHERE path='[discovery]'")
+            discover()
+            return
+        raise RuntimeError("Editorial checks rejected candidate(s); no acceptable draft within the request budget. Next discovery will try new sources. "+"; ".join(rejected))
     except Exception as e:
         with db() as c: c.execute("INSERT OR REPLACE INTO issues VALUES('[discovery]',?)",(str(e)[:500],))
 
