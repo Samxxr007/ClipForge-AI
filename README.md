@@ -56,8 +56,6 @@ The discovery engine is deliberately conservative: no arbitrary movie/podcast sc
 Model reference: https://ai.google.dev/gemini-api/docs/models
 Media API: https://www.mediawiki.org/wiki/API:Imageinfo
 
-## Original starter library (no external media or API calls)
+## Diagnostic rendering fixtures
 
-If Commons has no eligible source or the editorial model rejects all candidates, the worker can prepare an original silent cinema/comics explainer from a finite library of eight distinct editorial scripts and geometric illustrations. These are not excerpts from movies, interviews or comic books. They require manual approval even with auto-approval enabled. Existing starter manifests are skipped and the production daily cap still applies. Once this library is exhausted, the application needs new authorized sources or successful archive discovery.
-
-For an immediate offline test, stop the server and run `.venv\Scripts\python.exe originals.py --count 2` (Linux/macOS: `.venv/bin/python originals.py --count 2`), then restart the production worker. This seeds the inbox only; publication still depends on review and platform configuration.
+The legacy geometric starter diagrams are rendering test fixtures, not publishable content. Automatic discovery no longer generates these as a fallback; when suitable media is unavailable, production skips the attempt rather than filling quotas with placeholders. Existing queue entries may be rejected manually. Use an isolated temporary folder with `originals.py --inbox <test-folder>` only if testing the rendering pipeline.
