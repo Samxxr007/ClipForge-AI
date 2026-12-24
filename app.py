@@ -27,6 +27,7 @@ KEY=secrets.token_urlsafe(32)
 STOP=threading.Event()
 WAKE=threading.Event()
 LOCK=threading.Lock()
+HASH_CACHE={}
 
 @contextmanager
 def db():
@@ -88,7 +89,11 @@ def discover():
             try:
                 if manifest.is_symlink(): raise ValueError("Manifest symlink not permitted")
                 meta,source=engine.read_source(manifest,INBOX)
-                file_hash=engine.digest(source)
+                stat=source.stat()
+                signature=(stat.st_size,stat.st_mtime_ns)
+                cached=HASH_CACHE.get(str(source))
+                file_hash=cached[1] if cached and cached[0]==signature else engine.digest(source)
+                HASH_CACHE[str(source)]=(signature,file_hash)
                 # Same video and clip range cannot be imported twice with altered titles.
                 key=engine.hashlib.sha256((file_hash+":"+str(float(meta.get("start") or 0))+":"+str(float(meta.get("duration") or 45))).encode()).hexdigest()
                 c.execute("INSERT OR IGNORE INTO jobs(fingerprint,source,source_hash,meta,category,title,status,created) VALUES(?,?,?,?,?,?,'queued',?)",(key,str(source),file_hash,json.dumps(meta),meta["category"],meta["title"],stamp()))
@@ -132,6 +137,10 @@ def publish_due(cfg):
         engine.validate(meta)
         if engine.digest(file)!=json.loads(row["quality"])["sha256"]: raise ValueError("Rendered video changed after approval")
         if not cfg.get("platforms"): return
+        if "youtube" in cfg["platforms"] and not publisher.TOKEN.exists():
+            raise RuntimeError("YouTube authorization missing; connect account before rescheduling")
+        if "instagram" in cfg["platforms"] and not (os.environ.get("INSTAGRAM_ACCESS_TOKEN") and cfg.get("instagram_user_id")):
+            raise RuntimeError("Instagram authorization missing; connect account before rescheduling")
         with db() as c:
             claimed=c.execute("UPDATE jobs SET status='publishing',error=NULL WHERE id=? AND status='scheduled' AND approved=1",(id,))
             if claimed.rowcount!=1: return
@@ -161,8 +170,8 @@ def cycle():
         discover()
         if not cfg["enabled"]: return
         enqueue_approved(cfg); publish_due(cfg)
-        while config()["enabled"] and produce(config()):
-            if STOP.is_set(): break
+        for _ in range(cfg["daily_target"]):
+            if STOP.is_set() or not config()["enabled"] or not produce(config()): break
         enqueue_approved(config())
 
 def worker():
@@ -232,6 +241,13 @@ def scan(): WAKE.set(); return {"ok":True}
 def job_action(id:int,action:str):
     with db() as c: row=c.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone()
     if not row: raise HTTPException(404)
+    if action=="resume":
+        if row["status"]!="attention": raise HTTPException(409,"Job is not waiting for attention")
+        with db() as c:
+            if c.execute("SELECT 1 FROM receipts WHERE job_id=? AND status!='published'",(id,)).fetchone():
+                raise HTTPException(409,"Uncertain platform result: verify remote account before reconciling")
+            c.execute("UPDATE jobs SET status='approved',scheduled=NULL,error=NULL WHERE id=? AND status='attention'",(id,))
+        WAKE.set(); return {"ok":True}
     transitions={"approve":({"review"},"approved"),"reject":({"review","approved","scheduled"},"rejected"),"retry":({"failed"},"queued"),"unschedule":({"scheduled"},"review")}
     if action not in transitions or row["status"] not in transitions[action][0]: raise HTTPException(409,"Action not valid for current state")
     new=transitions[action][1]

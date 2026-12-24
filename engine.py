@@ -40,6 +40,8 @@ def validate(m):
         raise ValueError("Commercial editing and distribution permissions required")
     if m.get("rights") == "cc_by" and not m.get("source_url"):
         raise ValueError("CC BY requires attribution source URL")
+    if m["rights_evidence"].lower().startswith("replace") or m["commentary"].lower().startswith("replace"):
+        raise ValueError("Replace template placeholders with actual evidence and commentary")
     if len(m["commentary"].split()) < 12:
         raise ValueError("Supply at least 12 words of original editorial commentary")
     if m.get("audio_authorized") is not True and m.get("keep_audio") is True:
@@ -106,6 +108,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     duration=end-start
     events=[f"Dialogue: 0,0:00:00.00,{ass_time(min(5,duration))},Hook,,0,0,0,,{lines(meta['title'],28)}"]
     words=meta["commentary"].split()
+    if len(words)>duration*3:
+        raise ValueError("Editorial commentary is too long to read at this clip duration")
     chunks=[" ".join(words[i:i+10]) for i in range(0,len(words),10)]
     # Editorial copy remains prominent through the video, not merely a watermark.
     for i,chunk in enumerate(chunks):
